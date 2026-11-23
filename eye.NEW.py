@@ -95,6 +95,31 @@ def make_background():
 
 BG = make_background()
 
+HOME_IMAGE = "home.jpg"
+
+
+def load_cover():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), HOME_IMAGE)
+    img = cv2.imread(path)
+    if img is None:
+        print("Image not found - using plain background.")
+        return None
+    ih, iw = img.shape[:2]
+    k = max(W / iw, H / ih)
+    img = cv2.resize(img, (int(iw * k) + 1, int(ih * k) + 1), interpolation=cv2.INTER_CUBIC)
+    y0, x0 = (img.shape[0] - H) // 2, (img.shape[1] - W) // 2
+    return img[y0:y0 + H, x0:x0 + W].astype(np.float32)
+
+
+_COVER = load_cover()
+if _COVER is None:
+    HOME_BG = APP_BG = BG.copy()
+else:
+    _home = _COVER * np.linspace(0.55, 1.0, W, dtype=np.float32)[None, :, None] * 0.95
+    HOME_BG = np.clip(_home + np.array(BG_BOT, np.float32) * 0.35, 0, 255).astype(np.uint8)
+    _soft = cv2.GaussianBlur(_COVER, (0, 0), 4) * 0.50
+    APP_BG = np.clip(_soft + BG.astype(np.float32) * 0.60, 0, 255).astype(np.uint8)
+
 
 def rrect(img, x, y, w, h, r, color):
     r = min(r, w // 2, h // 2)
@@ -364,7 +389,7 @@ def draw_cursor(c, g, progress):
 
 
 def draw_ui(S, now):
-    c = BG.copy()
+    c = APP_BG.copy ()
     draw_header(c, S, now)
     draw_message(c, S, now)
     for i in range(len(KEYS)):
@@ -382,7 +407,7 @@ def draw_ui(S, now):
 
 
 def draw_calibration(S, idx, t, now):
-    c = BG.copy()
+    c = APP_BG.copy()
     text_c(c, "CALIBRATION", W / 2, 80, 1.3, TEXT, 2)
     text_c(c, "Keep your head still and follow the dot with your eyes only", W / 2, 130, 0.7, MUTED)
     text_c(c, f"Point {idx + 1} of {len(CAL_POINTS)}", W / 2, 168, 0.6, TEAL)
