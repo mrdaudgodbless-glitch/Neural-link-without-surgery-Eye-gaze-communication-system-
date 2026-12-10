@@ -434,8 +434,9 @@ if _COVER is None:
 else:
     _home = _COVER * np.linspace(0.55, 1.0, W, dtype=np.float32)[None, :, None] * 0.95
     HOME_BG = np.clip(_home + np.array(BG_BOT, np.float32) * 0.35, 0, 255).astype(np.uint8)
-    _soft = cv2.GaussianBlur(_COVER, (0, 0), 4) * 0.50
-    APP_BG = np.clip(_soft + BG.astype(np.float32) * 0.60, 0, 255).astype(np.uint8)
+    _soft = cv2.GaussianBlur(_COVER, (0, 0), 3) * 0.68
+    APP_BG = np.clip(_soft + BG.astype(np.float32) * 0.38, 0, 255).astype(np.uint8)
+
 
 
 def rrect(img, x, y, w, h, r, color):
@@ -653,11 +654,43 @@ def font_report():
         print("[fonts] Arabic/Urdu need right-to-left support: pip install arabic-reshaper python-bidi")
 
 
+def glass_panel(img, x, y, w, h, r=16, tint=(255, 255, 255), alpha=0.14, border_alpha=0.32, blur_sigma=11):
+    H_img, W_img = img.shape[:2]
+    x1, y1 = max(0, int(x)), max(0, int(y))
+    x2, y2 = min(W_img, int(x + w)), min(H_img, int(y + h))
+    if x2 <= x1 or y2 <= y1:
+        return
+
+    rw, rh = x2 - x1, y2 - y1
+    roi = img[y1:y2, x1:x2]
+
+    frosted = cv2.GaussianBlur(roi, (0, 0), blur_sigma)
+    tint_layer = np.full_like(frosted, tint, dtype=np.uint8)
+    blended = cv2.addWeighted(frosted, 1.0 - alpha, tint_layer, alpha, 0)
+
+    sheen = np.linspace(22, -10, rh, dtype=np.float32)[:, None, None]
+    blended = np.clip(blended.astype(np.float32) + sheen, 0, 255).astype(np.uint8)
+
+    mask = np.zeros((rh, rw), dtype=np.uint8)
+    rrect(mask, 0, 0, rw, rh, r, 255)
+    mask_f = (mask.astype(np.float32) / 255.0)[:, :, None]
+
+    img[y1:y2, x1:x2] = (roi.astype(np.float32) * (1.0 - mask_f) +
+                         blended.astype(np.float32) * mask_f).astype(np.uint8)
+
+    rim_col = mix((190, 190, 190), tint, 0.35)
+    rim_col = tuple(min(255, int(c * (0.55 + border_alpha))) for c in rim_col)
+    rrect_outline(img, x1, y1, rw, rh, r, rim_col, 1)
+    if rw > 32:
+        top_shine = tuple(min(255, int(c + 60)) for c in rim_col)
+        cv2.line(img, (x1 + r, y1 + 1), (x2 - r, y1 + 1), top_shine, 1, AA)
+
+
 def card(img, x, y, w, h, title=None):
-    rrect(img, x, y + 3, w, h, 16, SHADOW)
-    rrect(img, x, y, w, h, 16, PANEL)
+    glass_panel(img, x, y, w, h, r=16, tint=(230, 225, 220), alpha=0.11, border_alpha=0.25, blur_sigma=12)
     if title:
         text_l(img, title, x + 16, y + 22, 0.45, MUTED)
+
 
 
 # ===================================================================== speech (natural voice)
@@ -847,6 +880,86 @@ def _voice_available():
 
 
 VOICE_OK = _voice_available()
+# ===================================================================== AI Word Predictor & Remote SOS
+import urllib.parse
+import urllib.request
+
+TELEGRAM_BOT_TOKEN ="9156897087:AAG1M_rR9jLLOL9n65V-yycdZn38wajJGHg"   # Optional: paste your Bot Token from @BotFather
+TELEGRAM_CHAT_ID = "8603871662"     # Optional: paste your Chat ID from @userinfobot
+sos_status = {"sent_at": 0.0, "msg": ""}
+
+def send_caregiver_sos(reason="Emergency Blink / Help Key", message_text=""):
+    """Sends an instant emergency alert to caregiver's phone in a background thread."""
+    now = time.time()
+    if now - sos_status["sent_at"] < 8.0:
+        return  
+    sos_status["sent_at"] = now
+    sos_status["msg"] = "SOS ALERT SENT TO CAREGIVER"
+
+    def _worker():
+        alert_body = f"NEURAL LINK PATIENT SOS\nTrigger: {reason}"
+        if message_text.strip():
+            alert_body += f"\nPatient typed: {message_text.strip()}"
+        print(f"\n[SOS DISPATCHED] {alert_body}\n")
+
+        if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+            try:
+                url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+                data = urllib.parse.urlencode({"chat_id": TELEGRAM_CHAT_ID, "text": alert_body}).encode()
+                urllib.request.urlopen(url, data=data, timeout=5)
+                sos_status["msg"] = "SOS DELIVERED TO PHONE"
+            except Exception as e:
+                print("[SOS Warning] Offline or invalid Telegram credentials:", e)
+                sos_status["msg"] = "LOCAL SOS ACTIVE (OFFLINE)"
+        else:
+            sos_status["msg"] = "LOCAL SOS ACTIVE (SET BOT TOKEN)"
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+PREDICT_DICT = {
+    "en": [
+        "I", "NEED", "WATER", "PLEASE", "HELP", "PAIN", "DOCTOR", "NURSE", "FAMILY", "CALL",
+        "MY", "AM", "COLD", "HOT", "TIRED", "HUNGRY", "THIRSTY", "SLEEP", "TOILET", "YES", "NO",
+        "THANK", "YOU", "LOVE", "SCARED", "BREATHING", "HEAD", "CHEST", "STOMACH", "BED", "UP",
+        "DOWN", "LIGHT", "ON", "OFF", "WINDOW", "OPEN", "CLOSE", "MEDICINE", "NOW", "SOON"
+    ],
+    "sw": [
+        "NAOMBA", "MAJI", "MSAADA", "DAKTARI", "MUUGUZI", "FAMILIA", "PIGA", "SIMU", "NINA",
+        "MAUMIVU", "BARIDI", "JOTO", "UCHOVU", "NJAA", "KIU", "USINGIZI", "CHOO", "NDIO", "HAPANA",
+        "ASANTE", "NAKUPENDA", "HOFU", "PUMUA", "KICHWA", "KIFUA", "TUMBO", "KITANDA", "JUU",
+        "CHINI", "TAA", "WASHA", "ZIMA", "DIRISHA", "FUNGUA", "FUNGA", "DAWA", "SASA", "HARAKA"
+    ]
+}
+
+NEXT_WORD_MAP = {
+    "I": ["NEED", "AM", "WANT"],
+    "NEED": ["WATER", "HELP", "DOCTOR"],
+    "AM": ["IN PAIN", "COLD", "TIRED"],
+    "PLEASE": ["HELP", "CALL", "OPEN"],
+    "CALL": ["DOCTOR", "NURSE", "FAMILY"],
+    "NAOMBA": ["MAJI", "MSAADA", "DAWA"],
+    "NINA": ["MAUMIVU", "BARIDI", "NJAA"],
+    "PIGA": ["SIMU", "HARAKA", "MSAADA"],
+}
+
+def get_predictions(message, lang_code="en"):
+    """Returns 3 smart word completions or next-word predictions."""
+    vocab = PREDICT_DICT.get(lang_code, PREDICT_DICT["en"])
+    if not message or message.endswith(" "):
+        last_word = message.strip().split(" ")[-1].upper() if message.strip() else ""
+        if last_word in NEXT_WORD_MAP:
+            return NEXT_WORD_MAP[last_word][:3]
+        return vocab[:3]
+
+    prefix = message.split(" ")[-1].upper()
+    matches = [w for w in vocab if w.startswith(prefix) and w != prefix]
+    while len(matches) < 3:
+        for fallback in vocab:
+            if fallback not in matches and fallback != prefix:
+                matches.append(fallback)
+                break
+    return matches[:3]
 
 
 def voice_mode():
@@ -925,7 +1038,7 @@ def draw_pill(c, S, now):
 
 
 def draw_header(c, S, now):
-    cv2.rectangle(c, (0, 0), (W, 72), PANEL_DARK, -1)
+    glass_panel(c, 0, 0, W, 72, r=0, tint=(30, 25, 20), alpha=0.45, border_alpha=0.25, blur_sigma=14)
     cv2.line(c, (0, 72), (W, 72), mix(PANEL_DARK, TEAL, 0.55), 2, AA)
     cv2.circle(c, (40, 36), 17, TEAL, 2, AA)
     cv2.circle(c, (40, 36), 9, TEAL, -1, AA)
@@ -998,22 +1111,29 @@ def draw_key(c, i, S, now, keys=KEYS):
     acc, kind = b["accent"], b["kind"]
     active = (S["hover"] == i)
     p = min(S["progress"], 1.0) if active else 0.0
-    big = kind.startswith("lang:") and h > 100                 # large buttons on the language screen
+    big = kind.startswith("lang:") and h > 100
     chosen = kind.startswith("lang:") and kind[5:] == S.get("lang")
 
-    base = PANEL
-    if b.get("alert"):
-        base = mix(PANEL, RED, 0.16)
-    elif kind in ("speak", "start"):
-        base = mix(PANEL, GREEN, 0.28)
-    elif chosen:
-        base = mix(PANEL, TEAL, 0.38)
-    if active:
-        base = mix(base, mix(HOVER, acc, 0.45), 0.35 + 0.65 * p)
+    tint = (255, 255, 255)
+    alpha = 0.13
+    border_alpha = 0.28
 
-    rrect(c, x, y + 3, w, h, 14, SHADOW)
-    rrect(c, x, y, w, h, 14, base)
-    cv2.line(c, (x + 14, y + 1), (x + w - 14, y + 1), mix(base, TEXT, 0.12), 1, AA)
+    if b.get("alert"):
+        tint, alpha = RED, 0.22
+    elif kind in ("speak", "start"):
+        tint, alpha = GREEN, 0.26
+    elif kind in ("phrase", "delete", "clear", "mode", "lang", "calibrate", "languages", "back"):
+        tint = mix((255, 255, 255), acc, 0.35)
+        alpha = 0.18
+    elif chosen:
+        tint, alpha, border_alpha = TEAL, 0.30, 0.65
+
+    if active:
+        tint = mix(tint, acc, 0.65 + 0.35 * p)
+        alpha = 0.25 + 0.24 * p
+        border_alpha = 0.85
+
+    glass_panel(c, x, y, w, h, r=14, tint=tint, alpha=alpha, border_alpha=border_alpha, blur_sigma=11)
 
     label = b["label"]
     if kind == "languages":
@@ -1024,7 +1144,10 @@ def draw_key(c, i, S, now, keys=KEYS):
     while scale > 0.3 and text_size(label, scale, 2)[0] > w - 18:
         scale *= 0.92
     dy = -8 if kind == "phrase" else (-14 if big else -4)
+
+    text_c(c, label, x + w / 2 + 1, y + h / 2 + dy + 2, scale, (12, 10, 8), 2)
     text_c(c, label, x + w / 2, y + h / 2 + dy, scale, TEXT, 2)
+
     if big:
         text_c(c, b["alt"], x + w / 2, y + h * 0.74, 0.5, MUTED)
     if chosen and not active:
@@ -1033,7 +1156,7 @@ def draw_key(c, i, S, now, keys=KEYS):
     bar_y, bar_w = y + h - 14, w - 28
     if active:
         rrect_outline(c, x, y, w, h, 14, acc, 3)
-        rrect(c, x + 14, bar_y, bar_w, 5, 2, mix(base, (0, 0, 0), 0.4))
+        rrect(c, x + 14, bar_y, bar_w, 5, 2, (25, 20, 18))
         if p > 0.03:
             rrect(c, x + 14, bar_y, max(6, int(bar_w * p)), 5, 2, acc)
     elif kind == "phrase":
@@ -1043,7 +1166,7 @@ def draw_key(c, i, S, now, keys=KEYS):
     if fl and fl[0] == i:
         a = 1 - (now - fl[1]) / 0.5
         if a > 0:
-            rrect_outline(c, x - 3, y - 3, w + 6, h + 6, 16, mix(base, TEXT, a), 4)
+            rrect_outline(c, x - 3, y - 3, w + 6, h + 6, 16, mix(tint, TEXT, a), 4)
 
 
 def draw_side(c, S, now):
@@ -1079,7 +1202,13 @@ def draw_side(c, S, now):
     # --- emergency card
     y = 464
     card(c, x, y, w, 88, "EMERGENCY BLINK")
-    text_l(c, f"Close both eyes for {BLINK_HOLD:.1f} s", x + 16, y + 46, 0.5, TEXT)
+        # --- emergency card
+    y = 464
+    card(c, x, y, w, 88, "EMERGENCY BLINK")
+    sos_active = (time.time() - sos_status["sent_at"]) < 6.0
+    sub_txt = sos_status["msg"] if sos_active else f"Close both eyes for {BLINK_HOLD:.1f} s"
+    text_l(c, sub_txt, x + 16, y + 46, 0.46 if sos_active else 0.5, AMBER if sos_active else TEXT)
+
     rrect(c, x + 16, y + 62, w - 32, 10, 5, PANEL_DARK)
     pr = min(1.0, S["blink_hold"] / BLINK_HOLD)
     if pr > 0.02:
@@ -1414,9 +1543,10 @@ def main():
             blink_since = None
         S["blink_hold"] = (now - blink_since) if blink_since else 0.0
         if S["blink_hold"] >= BLINK_HOLD and now > alert_cooldown:
-            speak(LANGUAGES[ACTIVE["code"]]["emergency"])
-            S["history"].appendleft("EMERGENCY ALERT")
-            S["alert_until"], alert_cooldown = now + 5.0, now + 8.0
+          speak(LANGUAGES[ACTIVE["code"]]["emergency"])
+          send_caregiver_sos("1.5s Emergency Eye Blink", S["message"])
+          S["history"].appendleft("EMERGENCY ALERT")
+          S["alert_until"], alert_cooldown = now + 5.0, now + 8.0
 
         # ------------------------------------------------ gaze point
         if S["mouse_mode"]:
@@ -1449,6 +1579,9 @@ def main():
         if S["progress"] >= 1.0:
             before = S["screen"]
             pressed, kind = S["hover"], keys[S["hover"]]["kind"]
+            if keys[pressed].get("alert"):
+             send_caregiver_sos(f"Patient selected {keys[pressed]['label']}", S["message"])
+
             activate(keys[pressed], S)
             S["flash"] = None if (kind.startswith("lang") or kind == "mode") else (pressed, now)
             if S["screen"] != before:
