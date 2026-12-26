@@ -33,7 +33,7 @@ Show Code
 1. Clone the Repository
 
 bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/Neural-link-without-surgery-Eye-gaze-communication-system-.git
+git clone https://github.com/mr.daudgodbless/Neural-link-without-surgery-Eye-gaze-communication-system-.git
 cd Neural-link-without-surgery-Eye-gaze-communication-system-
 Use code with caution.
 
